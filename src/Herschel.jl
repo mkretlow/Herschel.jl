@@ -1,4 +1,4 @@
-module Jansky
+module Herschel
 
 export about, diam2H, H2diam, diam2p, d1d2, Tss, flux_stm, flux_neatm, jy2w, w2jy, pv2A, B, ellipsoid_Δmag
 
