@@ -25,6 +25,7 @@ Manifest.toml
 
 # Sublime
 *.sublime-workspace
+*.sublime-project
 
 # Local only (see Julia/STRUCTURE.md)
 /MEMO
@@ -32,4 +33,10 @@ Manifest.toml
 /notes/
 /references/
 /work/
-/others/
+/refcode/
+
+# Local AI notes (see ../AGENTS.md)
+/AGENTS.md
+/STATUS.md
+/REVIEW.md
+/PLAN.md
