@@ -37,6 +37,7 @@ Manifest.toml
 
 # Local AI notes (see ../AGENTS.md)
 /AGENTS.md
+/CLAUDE.md
 /STATUS.md
 /REVIEW.md
 /PLAN.md
