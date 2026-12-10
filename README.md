@@ -1,5 +1,7 @@
 # Herschel.jl
 
+[![Documentation](https://img.shields.io/badge/docs-dev-blue.svg)](https://mkretlow.github.io/Herschel.jl/dev/)
+
 STM and NEATM thermal radiometry for asteroids, NEOs, Centaurs, and
 trans-Neptunian objects. Predict monochromatic thermal flux, fit radiometric
 diameters and albedos, estimate joint posteriors and credible intervals, and
