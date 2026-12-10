@@ -41,3 +41,11 @@ Manifest.toml
 /STATUS.md
 /REVIEW.md
 /PLAN.md
+
+# Local on-demand flux catalogs and generated example pages
+/data/tnos-are-cool/
+/docs/src/generated/
+/docs/src/assets/figures/
+
+# Jupyter
+.ipynb_checkpoints/

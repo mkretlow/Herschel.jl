@@ -1,127 +1,105 @@
 module Herschel
 
+using CSV: CSV
+using Downloads: Downloads
+using EzXML: EzXML
+using LinearAlgebra: SymTridiagonal, eigen
+using Optim: Optim
+using QuadGK: quadgk
+using Random: default_rng
+using SpecialFunctions: erfc, erfcx
+
 export about, diam2H, H2diam, diam2p, d1d2, Tss, flux_stm, flux_neatm, jy2w, w2jy, pv2A, B, ellipsoid_Δmag
+export AbstractThermalModel, SphericalThermalModel, STM, NEATM, Geometry, flux, disk_radiance,
+       surface_temperature, beaming_parameter, with_beaming, brucker_phase_integral
+export FluxObservation, fit_thermal, tno_fluxes, download_tno_fluxes
+export thermal_posterior, posterior_samples
 
-"""
-# Constants in software von Delbo
-// some natural constants in SI-units
+const c = 299792458
+const h = 6.62607015e-34
+const k = 1.380649e-23
+const σ = 5.670374419e-8
+const S0 = 1361
+const aum = 149597870700
+const PLANCK_C1 = 2h * c^2 * 1e24
+const PLANCK_C2 = h * c / k * 1e6
 
-const double h=6.6260755e-34;  // Js
-const double c=2.99792458e8;   // m/s
-const double k=1.380658e-23;   // J/K
-const double solar=1367;       // W/m^2 // Thuillier et al. (2004)
-const double sigma=5.67e-8;    // W/m^2/K^4
-const double AU=149597870.691; // AU->km
-const double degrees=3.14159265358979/180.;  //degrees->rad
-
-// derived constants in practical units
-
-const double solar_over_stefan_boltzmann=solar/sigma; // in K^4
-const double hck=1e6*h*c/k;    // mu*K
-const double hc2=1e24*h*c*c;   // in W/(m^2 mu)*(mu)^5
-// note: will be divided by lambda^5 (in mu)
-"""
-
-
-# Global constants
-const c = 299792458             # Speed of light (m s⁻¹)
-const h = 6.62607015e-34        # Planck constant (J s). Src: NIST (2018 CODATA)
-const k = 1.380649e-23          # Boltzmann constant(J K⁻¹). Src: NIST (2018 CODATA)
-const σ = 5.670374419e-8        # Stefan-Boltzmann constant (W m⁻² K⁻⁴). Src: NIST (2018 CODATA)
-const S0 = 1361                 # Solar constant at 1 au (W m⁻²). Src: IAU 2015 Res. B3
-#const D0 = 1329                 # Old default value given in literature
-const D0 = 1330                 # Slightly more modern value
-const aum = 1.49597870700e11    # 1 au (m)
-
-const c1 = 1.191042e8           # 2π h c² (W / m² )
-const c2 = 1.4387752e4          # h c / k
-
-
+"""Print a short description of the package."""
 about() = print("Radiometry of Small Solar System Bodies (STM,NEATM)")
 
-
-"""
-Calculate the maximum lightcurve amplitude (mag) of a triaxial ellipsoid for a specific aspect angle ψ (rad)
-"""
-function ellipsoid_Δmag(a,b,c,ψ=pi/2)
-
-    h1 = (1 - cos(ψ)^2) * (a^2/b^2 - 1)
-    h2 =  1 + cos(ψ)^2  * (a^2/c^2 - 1)
-
-    D = h1 / h2
-
-    return 1.25 * log10(1 + D)
+"""Maximum light-curve amplitude in magnitudes for ellipsoid axes `a, b, c` and aspect angle `ψ` in radians."""
+function ellipsoid_Δmag(a, b, c, ψ=π/2)
+    h1 = sin(ψ)^2 * (a^2 / b^2 - 1)
+    h2 = 1 + cos(ψ)^2 * (a^2 / c^2 - 1)
+    return 1.25 * log10(1 + h1 / h2)
 end
 
+"""Convert flux density from W m⁻² µm⁻¹ to Jy at wavelength `λ` in µm."""
+w2jy(fw, λ) = fw * λ^2 * 1e20 / c
+
+"""Convert flux density from Jy to W m⁻² µm⁻¹ at wavelength `λ` in µm."""
+jy2w(fj, λ) = fj / λ^2 * c / 1e20
+
+"""Diameter in km from absolute magnitude `H` and geometric albedo `p` in the same band."""
+H2diam(H, p=0.15, D0=1330) = D0 / sqrt(p) * 10^(-H/5)
+
+"""Absolute magnitude from diameter `D` in km and same-band geometric albedo `p`."""
+diam2H(D, p=0.15, D0=1330) = -5log10(sqrt(p) / D0 * D)
+
+"""Geometric albedo from diameter `D` in km and absolute magnitude `H`."""
+diam2p(D, H, D0=1330) = (D0 / D * 10^(-H/5))^2
+
+"""Component diameters from effective diameter `d12` and secondary minus primary magnitude `dmag`, assuming equal albedos."""
+function d1d2(d12, dmag)
+    ratio = 10^(-dmag/5)
+    return (d12 / hypot(1, ratio), d12 / hypot(1, inv(ratio)))
+end
+
+q(G) = 0.29 + 0.684G
+
+"""Brucker et al. (2009) phase integral for a TNO with geometric albedo `pv`."""
+brucker_phase_integral(pv) = 0.479 + 0.336pv
+
+"""Bond albedo from geometric albedo `pv` and IAU H–G slope parameter `G`."""
+pv2A(pv, G=0.15) = pv * q(G)
 
 """
-The flux (monochromatic flux density) of an astronomical source, in the medium infrared, is measured in W/m^2/µm.
-An equivalent unit is Jansky (Jy). This functions convertes fluxes from (SI) W/m^2/µm to Jansky and vice versa.
-"""
-w2jy(fw,λ) = fw * λ * λ * 0.33357e12
-jy2w(fj,λ) = fj / λ / λ / 0.33357e12
+    Tss(r, A, η=1, ϵ=0.9; solar_constant=1361)
 
-
-# Convert H,p (same band, usually: V) to D (km) and vice versa
-H2diam(H,p=0.15,D0=1330) = D0 / sqrt(p) * 10^(-H/5)
-diam2H(D,p=0.15,D0=1330) = -5*log10(sqrt(p)/D0*D)
-diam2p(D,H,D0=1330) = (D0/D * 10^(-H/5))^2
-
+Subsolar temperature in K at heliocentric distance `r` in au, with Bond albedo `A`,
+beaming parameter `η`, and bolometric emissivity `ϵ`.
 """
-Return size D1,D2 of two components (like primary and one satellite) when the mag. difference is given (dmag) 
-and the whole system eff. diameter D12 (e.g. from unresolved thermal observation(s)).
-"""
-function d1d2(d12,dmag)
-    d1 = sqrt(d12^2 / (1 + 1 / (10^(dmag/5))^2))
-    d2 = sqrt(d12^2 - d1^2)
-    return d1,d2
+function Tss(r, A, η=1.0, ϵ=0.9; solar_constant=S0)
+    positive(r, "heliocentric distance")
+    positive(η, "beaming parameter")
+    positive(solar_constant, "solar constant")
+    0 < ϵ <= 1 || throw(DomainError(ϵ, "emissivity must be in (0, 1]"))
+    0 <= A <= 1 || throw(DomainError(A, "Bond albedo must be in [0, 1]"))
+    return sqrt(sqrt(solar_constant * (1 - A) / (η * σ * ϵ * r^2)))
+end
+
+function positive(x, label)
+    isfinite(x) && x > 0 || throw(DomainError(x, "$label must be finite and positive"))
+    return x
 end
 
 """
-Phase integral q, Bond albedo A from pv, and the maximum (sub-solar) temperature Tss
+    B(λ, T)
+
+Planck spectral radiance in W m⁻² sr⁻¹ µm⁻¹ for wavelength `λ` in µm and temperature `T` in K.
 """
-q(G=0.15) = 0.29 + 0.684*G
-
-pv2A(pv,G=0.15) = pv*q(G)
-
-Tss(r,A,η=1.0,ϵ=0.9) = (S0*(1-A) / (η*σ*ϵ*r^2))^0.25
-
-"""
-Tss1361(r,A,η=1.0,ϵ=0.9) = (1361*(1-A) / (η*σ*ϵ*r^2))^0.25
-Tss1366(r,A,η=1.0,ϵ=0.9) = (1366*(1-A) / (η*σ*ϵ*r^2))^0.25
-Tss1373(r,A,η=1.0,ϵ=0.9) = (1373*(1-A) / (η*σ*ϵ*r^2))^0.25
-"""
-
-
-"""
-    Planck radiation function B(λ,T). Returns the spectral radiance (W/m²/sr/µm)
-
-"""
-B(λ,T) = c1 / (λ^5 * (exp(c2/(λ*T)) - 1))
-
-
-"""
-Compute flux F(λ) using STM
-
-Input : diameter (km), geometric visible albedo p, heliocentric distance r (au), geocentric distance Δ (au),
-        and phase angle α (deg), beaming factor η.
-Output: 1st column: wavelength (µm), second column: flux (Jy)
-"""
-function flux_stm(D,pv,r,Δ,α,η=1.2)
-
+function B(λ, T)
+    positive(λ, "wavelength")
+    isfinite(T) && T >= 0 || throw(DomainError(T, "temperature must be finite and nonnegative"))
+    return planck(λ, T)
 end
 
+planck(λ, T) = iszero(T) ? zero(float(λ * T)) : PLANCK_C1 / (λ^5 * expm1(PLANCK_C2 / (λ*T)))
 
-"""
-Compute flux F(λ) using NEATM
-
-Input : diameter (km), geometric visible albedo p, eta value, heliocentric distance r (au), geocentric distance Δ (au),
-        and phase angle α (deg), beaming factor η.
-Output: 1st column: wavelength (µm), second column: flux (Jy)
-"""
-function flux_neatm(D,pv,r,Δ,α,η=1.2)
+include("models.jl")
+include("fit.jl")
+include("posterior.jl")
+include("catalog.jl")
+include("part_xv.jl")
 
 end
-
-
-end # module
