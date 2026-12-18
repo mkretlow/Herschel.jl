@@ -283,6 +283,44 @@ function plot_diameter_comparison(plutinos, centaurs, pacs_spire, resonant, scat
     return fig
 end
 
+function plot_brown(e)
+    num = e.number
+    fig = Figure(; size=(1180, 430))
+    ratio = Axis(fig[1, 1]; title="Fig. 2: 249 K, 10 µm", xlabel="a/b",
+                 ylabel="Flux ratio to equal-area sphere")
+    dense = range(0.06, 2; length=120)
+    cbs = (0.25, 0.5, 1.0, 2.0, 4.0)
+    for (i, cb) in enumerate(cbs)
+        color = (BLUE, TEAL, INK, RUST, MUTED)[i]
+        lines!(ratio, dense, e.brown_ratio.(249, 10, cb, dense); color, linewidth=2.2, label="c/b = $cb")
+        points = [r for r in e.fig2 if num(r[2]) == 249 && num(r[3]) == 10 && num(r[4]) == cb]
+        scatter!(ratio, num.(getindex.(points, 5)), num.(getindex.(points, 8));
+                 color=:white, strokecolor=color, strokewidth=1.5, markersize=8)
+    end
+    axislegend(ratio; position=:rt)
+    rotation = Axis(fig[1, 2]; title="Fig. 6: 0.5 : 1 : 1, zero phase", xlabel="Rotational phase (deg)",
+                    ylabel="Normalized flux", xticks=0:45:180)
+    phases = 0:2:180
+    for (i, λ) in enumerate((5, 10, 20))
+        color, marker = PHASE_COLORS[i], PHASE_MARKERS[i]
+        lines!(rotation, phases, e.curve.(λ, phases) ./ e.curve(λ, 0); color, linewidth=2.2, label="$λ µm")
+        points = [r for r in e.fig6 if num(r[3]) == λ]
+        scatter!(rotation, num.(getindex.(points, 7)), num.(getindex.(points, 8));
+                 color=:white, strokecolor=color, strokewidth=1.5, markersize=8, marker)
+    end
+    axislegend(rotation; position=:ct)
+    phase = Axis(fig[1, 3]; title="Fig. 7: 1 : 1.5 : 1, 10 µm", xlabel="Rotational phase (deg)",
+                 ylabel="Flux (Brown's units)", xticks=0:45:180)
+    for α in 0:10:120
+        color = α == 0 ? RUST : α == 120 ? BLUE : MUTED
+        lines!(phase, phases, e.scale7 .* e.light_curve.(α, phases); color, linewidth=1.6)
+        points = [r for r in e.fig7 if num(r[6]) == α]
+        scatter!(phase, num.(getindex.(points, 7)), num.(getindex.(points, 8));
+                 color=:white, strokecolor=color, strokewidth=1.2, markersize=6)
+    end
+    return fig
+end
+
 function build_figures(directory)
     mkpath(directory)
     harris = paper_example("harris")
@@ -292,6 +330,7 @@ function build_figures(directory)
     resonant = paper_example("resonant_scattered")
     scattered = paper_example("scattered_detached")
     nea = paper_example("near_earth_asteroids")
+    brown = paper_example("brown_ellipsoids")
     # The example modules create methods dynamically on the first build.
     function render()
         save_figure(directory, "harris", plot_phase(harris))
@@ -301,6 +340,7 @@ function build_figures(directory)
         save_figure(directory, "resonant-scattered", plot_resonant(resonant))
         save_figure(directory, "scattered-detached", plot_scattered(scattered))
         save_figure(directory, "near-earth-asteroids", plot_nea(nea))
+        save_figure(directory, "brown-ellipsoids", plot_brown(brown))
         save_figure(directory, "diameter-comparisons",
                     plot_diameter_comparison(plutinos, centaurs, pacs_spire, resonant, scattered, nea))
     end

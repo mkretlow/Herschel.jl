@@ -124,7 +124,7 @@ function thermal_posterior(model::AbstractThermalModel, observations;
         D, pv = diameter_grid[i], albedo_grid[i, k]
         prior = dprior[i] + log(H_weights[k])
         prior == -Inf && continue
-        model isa SphericalThermalModel && model_bond_albedo(pv, kwargs) >= 1 && continue
+        model isa Union{SphericalThermalModel,EllipsoidNEATM} && model_bond_albedo(pv, kwargs) >= 1 && continue
         for j in eachindex(models)
             eprior[j] == -Inf && continue
             candidate = models[j]

@@ -25,6 +25,7 @@ for in-band photometry. These are differences between point estimates.
 | [2003 UZ413](generated/resonant_scattered.md) | A nominal-wavelength approximation to the in-band photometry, with fixed and floating beaming fits |
 | [Typhon and Ceto](generated/scattered_detached.md) | Joint PACS and MIPS fits with separate observing geometries and floating η |
 | [(433) Eros](generated/near_earth_asteroids.md) | An N-band spectrum of a near-Earth asteroid fitted with the STM and NEATM |
+| [Brown (1985) ellipsoids](generated/brown_ellipsoids.md) | `EllipsoidNEATM` against digitized flux ratios and thermal light curves of triaxial ellipsoids |
 
 ## Jupyter notebook
 

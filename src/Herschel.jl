@@ -10,7 +10,8 @@ using Random: default_rng
 using SpecialFunctions: erfc, erfcx
 
 export about, diam2H, H2diam, diam2p, d1d2, Tss, flux_stm, flux_neatm, jy2w, w2jy, pv2A, B, ellipsoid_Δmag
-export AbstractThermalModel, SphericalThermalModel, STM, NEATM, Geometry, flux, disk_radiance,
+export AbstractThermalModel, SphericalThermalModel, STM, NEATM, EllipsoidNEATM, Geometry, flux, disk_radiance,
+       phase_angle, projected_area,
        surface_temperature, beaming_parameter, with_beaming, brucker_phase_integral
 export FluxObservation, fit_thermal, tno_fluxes, download_tno_fluxes
 export thermal_posterior, posterior_samples

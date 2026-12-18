@@ -14,6 +14,7 @@ examples = [
     "Centaurs and Haumea-family objects" => "centaurs_family",
     "Part XV in-band fluxes" => "resonant_scattered",
     "Near-Earth asteroids" => "near_earth_asteroids",
+    "Ellipsoids (Brown 1985)" => "brown_ellipsoids",
 ]
 
 for (_, name) in examples

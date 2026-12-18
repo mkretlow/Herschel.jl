@@ -72,7 +72,7 @@ function fit_thermal(model::AbstractThermalModel, observations;
     any(point -> !point.upper_limit && point.value > 0, obs) ||
         throw(ArgumentError("at least one positive flux detection is required"))
     log_dlo, log_dhi = log.(fit_bounds(diameter_bounds, "diameter"))
-    if model isa SphericalThermalModel
+    if model isa Union{SphericalThermalModel,EllipsoidNEATM}
         # Search only the part of the interval with physical Bond albedo. The built-in
         # and documented custom phase laws assume Bond albedo increases with pV.
         bond(logD) = model_bond_albedo(diam2p(exp(logD), H, D0), kwargs)

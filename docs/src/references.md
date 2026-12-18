@@ -17,6 +17,7 @@ and the flux catalogs and reference code. The records are in
 |---|---|---|
 | Standard Thermal Model | `STM` | [Lebofsky1986, Harris1998](@cite) |
 | NEATM and beaming parameter | `NEATM`, `SphericalThermalModel` | [Harris1998, Delbo2002, Mueller2007](@cite) |
+| Ellipsoidal NEATM and its validation | `EllipsoidNEATM`, Brown (1985) example | [Brown1985, Harris1998](@cite) |
 | Independent NEATM values in the tests | `test/data/` | [MuellerNEATM](@cite) |
 | Phase integral | default ``q(G)``, `brucker_phase_integral` | [Bowell1989, Brucker2009](@cite) |
 | H–D–pV relation | `H2diam`, `diam2H`, `diam2p`, `D0` | [FowlerChillemi1992, Pravec2007](@cite) |

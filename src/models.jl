@@ -178,3 +178,181 @@ function flux_neatm(D, pv, r, Δ, α, η=1.2; wavelengths, kwargs...)
     λ = wavelengths isa Real ? [wavelengths] : collect(wavelengths)
     return hcat(λ, flux_neatm(λ, D, pv, r, Δ, α, η; kwargs...))
 end
+
+# ---------------------------------------------------------------------------
+# Ellipsoidal NEATM (eNEATM): separate from the spherical STM/NEATM code above.
+# ---------------------------------------------------------------------------
+
+"""
+    EllipsoidNEATM(axes, sun, observer; η=1.2, diameter=:volume)
+
+NEATM for a triaxial ellipsoid with semi-axes proportional to `axes = (a, b, c)`
+along the body-frame x, y and z axes. Every illuminated surface element is in
+instantaneous equilibrium, `T = Tss μ^(1/4)`, with `μ` the cosine of the local
+solar incidence angle, and emits towards the observer with its projected area.
+Rotation and thermal inertia enter only through the beaming parameter `η`.
+
+`sun` and `observer` are the directions from the body centre to the Sun and to the
+observer in the body frame: either `(longitude, latitude)` in degrees, measured from
+the x axis in the x–y plane and from that plane towards +z, or a 3-vector.
+For a principal-axis rotator with spin along z, the latitudes are the solar and
+observer aspect angles measured from the equator and the longitude difference
+gives the rotational phase. The angle between the two directions must agree with the
+`Geometry` phase angle to within 0.05°; [`phase_angle`](@ref) returns it.
+
+The diameter `D` passed to [`flux`](@ref) sets the size: with `diameter=:volume`, the
+diameter of the sphere of equal volume, `abc = (D/2)^3`; with `diameter=:area`, the
+diameter of the disk with the projected area of the whole ellipsoid seen by the
+observer. The H–D–pV relation then uses this diameter. For `a = b = c` the model
+equals [`NEATM`](@ref) for any orientation.
+"""
+struct EllipsoidNEATM{T<:Real} <: AbstractThermalModel
+    η::T
+    axes::NTuple{3,Float64}
+    sun::NTuple{3,Float64}
+    observer::NTuple{3,Float64}
+    diameter::Symbol
+    function EllipsoidNEATM(axes, sun, observer; η=1.2, diameter::Symbol=:volume)
+        positive(η, "beaming parameter")
+        length(axes) == 3 || throw(ArgumentError("axes must have three elements"))
+        foreach(a -> positive(a, "semi-axis"), axes)
+        diameter in (:volume, :area) || throw(ArgumentError("diameter must be :volume or :area"))
+        return new{typeof(η)}(η, Tuple(float.(axes)), body_direction(sun, "sun"),
+                              body_direction(observer, "observer"), diameter)
+    end
+end
+
+function body_direction(v, label)
+    if length(v) == 2
+        lon, lat = v
+        isfinite(lon) && -90 <= lat <= 90 ||
+            throw(DomainError(v, "$label latitude must be in [-90, 90] degrees"))
+        return (cosd(lat) * cosd(lon), cosd(lat) * sind(lon), sind(lat))
+    end
+    length(v) == 3 || throw(ArgumentError("$label direction must be (lon, lat) or a 3-vector"))
+    n = sqrt(sum(abs2, v))
+    isfinite(n) && n > 0 || throw(DomainError(v, "$label direction must be finite and nonzero"))
+    return Tuple(float.(v) ./ n)
+end
+
+# Gauss–Legendre nodes and weights on [-1, 1] (Golub–Welsch).
+const AZIMUTH_RULE = let n = 64
+    β = [k / sqrt(4k^2 - 1) for k in 1:(n - 1)]
+    decomposition = eigen(SymTridiagonal(zeros(n), β))
+    (decomposition.values, 2 .* decomposition.vectors[1, :] .^ 2)
+end
+
+beaming_parameter(model::EllipsoidNEATM) = model.η
+with_beaming(model::EllipsoidNEATM, η) =
+    EllipsoidNEATM(model.axes, model.sun, model.observer; η, diameter=model.diameter)
+surface_temperature(::EllipsoidNEATM, T₀, μ) = T₀ * sqrt(sqrt(max(zero(μ), μ)))
+
+dot3(u, v) = u[1]*v[1] + u[2]*v[2] + u[3]*v[3]
+norm3(u) = sqrt(dot3(u, u))
+unit3(u) = u ./ norm3(u)
+cross3(u, v) = (u[2]*v[3] - u[3]*v[2], u[3]*v[1] - u[1]*v[3], u[1]*v[2] - u[2]*v[1])
+angle3(u, v) = atand(norm3(cross3(u, v)), dot3(u, v))
+
+"""Sun–target–observer angle in degrees defined by the body-frame directions of an [`EllipsoidNEATM`](@ref)."""
+phase_angle(model::EllipsoidNEATM) = angle3(model.sun, model.observer)
+
+"""
+    projected_area(model::EllipsoidNEATM, D)
+
+Projected area in km² of the whole ellipsoid seen from the observer direction,
+for the diameter `D` in km in the model's convention.
+"""
+function projected_area(model::EllipsoidNEATM, D)
+    a, b, c = semi_axes(model, D)
+    o = model.observer
+    return π * a * b * c * norm3((o[1] / a, o[2] / b, o[3] / c))
+end
+
+function semi_axes(model::EllipsoidNEATM, D)
+    a, b, c = model.axes
+    o = model.observer
+    scale = model.diameter === :volume ? D / 2 / cbrt(a * b * c) :
+            D / 2 / sqrt(a * b * c * norm3((o[1] / a, o[2] / b, o[3] / c)))
+    return (a * scale, b * scale, c * scale)
+end
+
+"""
+    disk_radiance(model::EllipsoidNEATM, λ, T₀; rtol=1e-7)
+
+Integral of spectral radiance times projected area over the illuminated, visible
+surface of the ellipsoid with unit volume-equivalent radius, in W m⁻² µm⁻¹ sr⁻¹ per
+unit radius squared; for a sphere it equals the spherical `disk_radiance`.
+"""
+disk_radiance(model::EllipsoidNEATM, λ, T₀; rtol=1e-7) =
+    (check_disk_inputs(λ, T₀, 0, rtol);
+     ellipsoid_integral(μ -> planck(λ, surface_temperature(model, T₀, μ)), model; rtol))
+
+# ∫ f(μ) cos(e) dA over the illuminated, visible surface of the ellipsoid with
+# a·b·c = 1, where μ is the cosine of the solar incidence and e the emission angle.
+# The surface point `x = A u` with `A = diag(a, b, c)` and `u` on the unit sphere has
+# its normal along `A⁻¹u`. Illumination and visibility are therefore hemispheres in
+# `u` about `A⁻¹ŝ` and `A⁻¹ô`: the spherical NEATM domain with an effective phase
+# angle, with μ depending on azimuth as well.
+function ellipsoid_integral(f, model::EllipsoidNEATM; rtol=1e-7)
+    a, b, c = model.axes ./ cbrt(prod(model.axes))
+    Ainv(v) = (v[1] / a, v[2] / b, v[3] / c)
+    s̃, õ = Ainv(model.sun), Ainv(model.observer)
+    ks, ko = norm3(s̃), norm3(õ)
+    e3, o′ = s̃ ./ ks, õ ./ ko
+    α′ = angle3(e3, o′)
+    α′ >= 180 - 1e-12 && return 0.0
+    # Orthonormal frame about the effective subsolar pole e3, with o′ in the e1–e3 plane.
+    perp = o′ .- dot3(o′, e3) .* e3
+    if norm3(perp) < 1e-12
+        trial = abs(e3[1]) < 0.9 ? (1.0, 0.0, 0.0) : (0.0, 1.0, 0.0)
+        perp = trial .- dot3(trial, e3) .* e3
+    end
+    e1 = unit3(perp)
+    e2 = cross3(e3, e1)
+    s, cα = sincosd(α′)
+    # The weight `a·b·c·|A⁻¹ô|` turns the solid angle in u into projected area; a·b·c = 1.
+    # The azimuth integral is smooth and uses a fixed Gauss–Legendre rule; nesting
+    # adaptive quadrature is accurate but takes minutes to compile.
+    nodes, weights = AZIMUTH_RULE
+    function ring(t)
+        μ′ = t^4
+        sinχ = sqrt(max(zero(μ′), 1 - μ′^2))
+        p, q = μ′ * cα, sinχ * s
+        p <= -q && return 0.0
+        ψmax = p >= q ? float(π) : acos(clamp(-p / q, -1, 1))
+        total = 0.0
+        for (x, w) in zip(nodes, weights)
+            sψ, cψ = sincos(ψmax * x)
+            u = sinχ * cψ .* e1 .+ sinχ * sψ .* e2 .+ μ′ .* e3
+            μ = ks * μ′ / norm3(Ainv(u))
+            total += w * (p + q * cψ) * f(μ)
+        end
+        return 4t^3 * ψmax * total
+    end
+    limb = sqrt(sqrt(max(zero(s), s)))
+    intervals = α′ == 0 || α′ == 90 ? (0.0, 1.0) : α′ < 90 ? (0.0, limb, 1.0) : (0.0, limb)
+    return ko * first(quadgk(ring, intervals...; rtol))
+end
+
+function flux(model::EllipsoidNEATM, λ::Real, D, pv, geometry::Geometry;
+              unit=:Jy, emissivity=0.9, spectral_emissivity=nothing, G=0.15,
+              phase_integral=nothing, solar_constant=S0, rtol=1e-7)
+    positive(λ, "wavelength")
+    positive(D, "diameter")
+    positive(rtol, "relative integration tolerance")
+    isfinite(pv) && pv >= 0 || throw(DomainError(pv, "geometric albedo must be finite and nonnegative"))
+    α = phase_angle(model)
+    abs(α - geometry.α) <= 0.05 ||
+        throw(ArgumentError("body-frame phase angle $(round(α; digits=3))° differs from geometry.α = $(geometry.α)°"))
+    A = bond_albedo(pv; G, phase_integral)
+    T₀ = Tss(geometry.r, A, model.η, emissivity; solar_constant)
+    ελ = isnothing(spectral_emissivity) ? emissivity : spectral_emissivity(λ)
+    0 <= ελ <= 1 || throw(DomainError(ελ, "spectral emissivity must be in [0, 1]"))
+    radius = cbrt(prod(semi_axes(model, D)))
+    radius_ratio = 1000radius / (aum * geometry.Δ)
+    fλ = ελ * radius_ratio^2 * disk_radiance(model, λ, T₀; rtol)
+    unit === :SI && return fλ
+    unit === :Jy && return w2jy(fλ, λ)
+    unit === :mJy && return 1000w2jy(fλ, λ)
+    throw(ArgumentError("unit must be :Jy, :mJy or :SI"))
+end

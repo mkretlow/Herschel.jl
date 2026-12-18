@@ -219,3 +219,124 @@ Herschel.flux(::LinearFluxModel, λ::Real, D, pv, g::Geometry; unit=:Jy) = D
     @test fixed.summary.eta.lower == fixed.summary.eta.upper == 1.15
     @test fixed.edge_mass.eta === nothing
 end
+
+# Independent check: midpoint rule over the ellipsoid surface (θ, φ) with explicit normals.
+function brute_ellipsoid(axes, sun, observer, λ, T₀; n=400)
+    a, b, c = axes ./ cbrt(prod(axes))
+    unit(v) = v ./ sqrt(sum(abs2, v))
+    s, o = unit(sun), unit(observer)
+    dθ, dφ = π / n, π / n
+    total = 0.0
+    for i in 1:n, j in 1:2n
+        θ, φ = (i - 0.5) * dθ, (j - 0.5) * dφ
+        # ∂r/∂θ × ∂r/∂φ = sinθ (bc sinθ cosφ, ac sinθ sinφ, ab cosθ)
+        N = sin(θ) .* (b * c * sin(θ) * cos(φ), a * c * sin(θ) * sin(φ), a * b * cos(θ))
+        dA = sqrt(sum(abs2, N))
+        μ, e = sum(N .* s) / dA, sum(N .* o) / dA
+        μ > 0 && e > 0 && (total += B(λ, T₀ * μ^0.25) * e * dA * dθ * dφ)
+    end
+    return total
+end
+
+@testset "Triaxial ellipsoid NEATM" begin
+    dir(lon, lat) = (cosd(lat) * cosd(lon), cosd(lat) * sind(lon), sind(lat))
+    for (axes, sun, observer) in (((2, 1.3, 1), (0, 0), (0, 0)), ((2, 1.3, 1), (30, 10), (75, -20)),
+                                  ((1.8, 1.2, 0.7), (200, 60), (120, 10)), ((3, 1, 1), (0, 0), (135, 0)))
+        model = EllipsoidNEATM(axes, sun, observer)
+        for λ in (10, 100)
+            @test disk_radiance(model, λ, 300) ≈ brute_ellipsoid(axes, dir(sun...), dir(observer...), λ, 300) rtol=1e-3
+        end
+    end
+
+    # Sphere limit, any orientation and both diameter conventions.
+    g = Geometry(1.1, 0.3, 41)
+    for diameter in (:volume, :area)
+        @test phase_angle(EllipsoidNEATM((2, 2, 2), (10, 20), [cosd(41), sind(41), 0])) ≈
+              acosd(cosd(20) * cosd(31))
+        sphere = EllipsoidNEATM((2, 2, 2), (-10, 0), (31, 0); η=1.3, diameter)
+        @test flux(sphere, [5, 10, 20], 2, 0.2, g) ≈ flux(NEATM(; η=1.3), [5, 10, 20], 2, 0.2, g)
+    end
+
+    # Relabelling the axes and rotating the directions accordingly leaves the flux unchanged.
+    g = Geometry(2.5, 1.6, phase_angle(EllipsoidNEATM((2, 1.3, 1), (30, 10), (75, -20))))
+    f = flux(EllipsoidNEATM((2, 1.3, 1), (30, 10), (75, -20)), 12, 3, 0.15, g)
+    @test flux(EllipsoidNEATM((1.3, 2, 1), (120, 10), (165, -20)), 12, 3, 0.15, g) ≈ f rtol=1e-7
+
+    # Projected area and the diameter conventions.
+    pole_on = EllipsoidNEATM((2, 1, 1), (0, 90), (0, 90); diameter=:area)
+    @test projected_area(pole_on, 100) ≈ π * 50^2
+    @test projected_area(EllipsoidNEATM((2, 1, 1), (0, 90), (0, 90)), 100) ≈ π * 50^2 * cbrt(2)
+    end_on = EllipsoidNEATM((2, 1, 1), (0, 0), (0, 0))
+    broadside = EllipsoidNEATM((2, 1, 1), (90, 0), (90, 0))
+    g0 = Geometry(3, 2)
+    @test flux(broadside, 20, 10, 0.1, g0) > 1.5flux(end_on, 20, 10, 0.1, g0)
+
+    @test flux(EllipsoidNEATM((2, 1, 1), (0, 0), (180, 0)), 10, 1, 0.1, Geometry(1, 1, 180)) == 0
+    @test_throws ArgumentError flux(broadside, 20, 10, 0.1, Geometry(3, 2, 5))
+    @test_throws DomainError EllipsoidNEATM((2, 1, 0), (0, 0), (0, 0))
+    @test_throws ArgumentError EllipsoidNEATM((2, 1, 1), (0, 0), (0, 0); diameter=:mean)
+
+    # Exact identities of the generic integral ∫ f(μ) cos(e) dA, with a·b·c = 1.
+    unitvol(axes) = axes ./ cbrt(prod(axes))
+    silhouette(axes, o) = π * sqrt(sum(abs2, Herschel.body_direction(o, "o") ./ unitvol(axes)))
+    for (axes, sun, observer) in (((2, 1.3, 1), (30, 10), (30, 10)), ((3, 1, 0.5), (17, -40), (17, -40)),
+                                  ((2, 1.3, 1), (30, 10), (75, -20)), ((3, 1, 0.5), (0, 80), (170, -30)))
+        model = EllipsoidNEATM(axes, sun, observer)
+        # Isothermal: the illuminated part of the silhouette. In u-space it is a lune of
+        # the unit sphere, so it scales with (1 + cos α′)/2 for the effective angle α′.
+        Ã(v) = Herschel.body_direction(v, "v") ./ unitvol(axes)
+        α′ = Herschel.angle3(Ã(sun), Ã(observer))
+        @test Herschel.ellipsoid_integral(μ -> 1.0, model) ≈ silhouette(axes, observer) * (1 + cosd(α′)) / 2 rtol=1e-9
+    end
+    # Sun and observer together: cos e = μ, so weighting by 1/μ gives half the surface area.
+    prolate_area(a, b) = (e = sqrt(1 - b^2 / a^2); 2π * b^2 * (1 + a / (b * e) * asin(e)))
+    oblate_area(a, c) = (e = sqrt(1 - c^2 / a^2); 2π * a^2 * (1 + (1 - e^2) / e * atanh(e)))
+    for direction in ((0, 0), (35, 25), (90, 70), (0, 90))
+        a, b = unitvol((3, 1, 1))[1:2]
+        @test Herschel.ellipsoid_integral(μ -> 1 / μ, EllipsoidNEATM((3, 1, 1), direction, direction)) ≈
+              prolate_area(a, b) / 2 rtol=1e-7
+        a, c = unitvol((2, 2, 0.7))[[1, 3]]
+        @test Herschel.ellipsoid_integral(μ -> 1 / μ, EllipsoidNEATM((2, 2, 0.7), direction, direction)) ≈
+              oblate_area(a, c) / 2 rtol=1e-7
+    end
+    # Flat-disk limit of Brown (1985): a face-on disk of the same projected area as a
+    # sphere is isothermal at the subsolar temperature.
+    disk = EllipsoidNEATM((1e-4, 1, 1), (0, 0), (0, 0); diameter=:area)
+    g0 = Geometry(2.5, 1.5)
+    @test flux(disk, 10, 100, 0.1, g0) / flux(NEATM(), 10, 100, 0.1, g0) ≈
+          π * B(10, Tss(2.5, pv2A(0.1), 1.2)) / disk_radiance(NEATM(), 10, Tss(2.5, pv2A(0.1), 1.2), 0) rtol=1e-3
+
+    # Brown (1985), Figs. 2, 6 and 7, digitized (test/data/README.md): zero-phase flux of an
+    # ellipsoid relative to a sphere of equal projected area, a rotational light curve, and
+    # light curves at phase angles 0–120° in Brown's arbitrary flux units.
+    rows = [split(line, ',') for line in Iterators.drop(eachline(joinpath(@__DIR__, "data", "brown1985_digitized.csv")), 1)]
+    number(s) = parse(Float64, s)
+    function brown_ratio(T, λ, cb, ab)
+        b = 1 / cb; a = ab * b
+        ellipsoid = disk_radiance(EllipsoidNEATM((a, b, 1), (0, 0), (0, 0)), λ, T) / (π * cbrt(a * b) / a)
+        return ellipsoid / (disk_radiance(NEATM(), λ, T, 0) / π)
+    end
+    fig2 = [number(r[8]) - brown_ratio(number.(r[2:5])...) for r in rows if r[1] == "2"]
+    @test length(fig2) == 150 && maximum(abs, fig2) < 0.025
+    curve(λ, φ) = disk_radiance(EllipsoidNEATM((0.5, 1, 1), (-φ, 0), (-φ, 0)), λ, 249)
+    fig6 = [number(r[8]) - curve(number(r[3]), number(r[7])) / curve(number(r[3]), 0) for r in rows if r[1] == "6"]
+    @test length(fig6) == 30 && maximum(abs, fig6) < 0.01
+    fig7 = [r for r in rows if r[1] == "7"]
+    model7 = [disk_radiance(EllipsoidNEATM((1, 1.5, 1), (number(r[6]) - number(r[7]), 0), (-number(r[7]), 0)), 10, 249)
+              for r in fig7]
+    data7 = [number(r[8]) for r in fig7]
+    scale = sum(model7 .* data7) / sum(abs2, model7)
+    @test length(fig7) == 182 && maximum(abs, data7 .- scale .* model7) < 1
+
+    # Recover diameter and η from noiseless fluxes.
+    model = EllipsoidNEATM((1.6, 1.2, 1), (40, 15), (52, 12); η=1.1)
+    g = Geometry(40, 39.2, phase_angle(model))
+    D, H = 500.0, 4.5
+    wavelengths = [70, 100, 160]
+    photometry = flux(model, wavelengths, D, diam2p(D, H), g; unit=:mJy)
+    obs = [FluxObservation(λ, g, value, 0.5) for (λ, value) in zip(wavelengths, photometry)]
+    fit = fit_thermal(with_beaming(model, 1.4), obs; H, unit=:mJy, diameter_bounds=(100, 1500),
+                      eta_bounds=(0.5, 2.5))
+    @test fit.diameter ≈ D rtol=1e-6
+    @test fit.eta ≈ 1.1 rtol=1e-6
+end

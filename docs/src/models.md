@@ -33,8 +33,54 @@ bolometric emissivity. The default solar irradiance at 1 au is 1361 W m⁻²
 
 The public flux API supports monochromatic thermal emission. Use color-corrected
 photometry for a direct fit, or apply an instrument response and calibration
-when comparing to in-band fluxes. Reflected sunlight, thermal inertia, spin,
-and shape are outside the built-in STM and NEATM models.
+when comparing to in-band fluxes. Reflected sunlight, thermal inertia and spin
+are outside the built-in models. `STM` and `NEATM` are spheres; for an
+elongated body use the ellipsoidal NEATM below.
+
+## Triaxial ellipsoids
+
+`EllipsoidNEATM(axes, sun, observer; η, diameter)` generalizes NEATM to a
+triaxial ellipsoid with semi-axes ``a, b, c`` along the body-frame x, y and z
+axes, as [Brown1985](@citet) did for the STM. It is a separate model; `NEATM`
+is unchanged and remains the spherical reference. Every illuminated surface
+element has the NEATM temperature ``T_{\rm ss}\mu^{1/4}``, with ``\mu`` the
+cosine of its own solar incidence angle, and is seen with its projected area.
+The directions to the Sun and the observer are given in the body frame as
+`(longitude, latitude)` in degrees or as 3-vectors. For a principal-axis
+rotator spinning about z, the latitudes are the aspect angles and the
+longitudes the rotational phase. Their separation must match the phase angle
+of the `Geometry`; `phase_angle(model)` returns it.
+
+A point ``\mathbf{x}=A\mathbf{u}`` with ``A={\rm diag}(a,b,c)`` and
+``\mathbf{u}`` on the unit sphere has its normal along ``A^{-1}\mathbf{u}``.
+The illuminated and visible parts are therefore hemispheres in ``\mathbf{u}``
+about ``A^{-1}\hat{\mathbf{s}}`` and ``A^{-1}\hat{\mathbf{o}}``, and the
+integral has the spherical NEATM domain with an effective phase angle. The
+temperature then depends on azimuth as well. The solar-incidence integral is
+adaptive and the azimuth integral uses 64-point Gauss–Legendre quadrature.
+
+`diameter=:volume` (default) makes `D` the volume-equivalent diameter, which
+does not depend on the viewing geometry. `diameter=:area` makes it the
+diameter of a disk with the ellipsoid's projected area as seen by the
+observer, matching an H measured at that rotational phase. The H–D–pV
+relation uses the selected diameter. `projected_area(model, D)` returns the
+silhouette area in km².
+
+```@example ellipsoid
+using Herschel
+# 2:1.3:1 body seen equator-on at 1° phase angle, at 10 rotational phases.
+fluxes = map(0:18:162) do lon
+    model = EllipsoidNEATM((2, 1.3, 1), (lon + 1, 0), (lon, 0); η=1.0)
+    flux(model, 70, 400, 0.08, Geometry(38.5, 38.0, phase_angle(model)); unit=:mJy)
+end
+round.(fluxes; digits=2)
+```
+
+For equal axes the model reproduces `NEATM` for any orientation. The
+[Brown (1985) example](generated/brown_ellipsoids.md) compares it with the
+published flux ratios and thermal light curves of ellipsoids. A fit with
+`fit_thermal` or `thermal_posterior` uses one orientation for all
+observations.
 
 ## Fit diameter and geometric albedo
 
