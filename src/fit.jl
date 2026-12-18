@@ -75,6 +75,12 @@ end
 
 function fit_thermal(models::AbstractVector{<:AbstractThermalModel}, observations; kwargs...)
     observations = collect(observations)
+    check_models(models, observations)
+    return fit_thermal_models(collect(models), observations; kwargs...)
+end
+
+# One model per observation, all with the same beaming parameter (or none).
+function check_models(models, observations)
     length(models) == length(observations) ||
         throw(DimensionMismatch("$(length(models)) models for $(length(observations)) observations"))
     if any(m -> applicable(beaming_parameter, m), models)
@@ -82,7 +88,7 @@ function fit_thermal(models::AbstractVector{<:AbstractThermalModel}, observation
             allequal(beaming_parameter.(models)) ||
             throw(ArgumentError("all models must share one beaming parameter"))
     end
-    return fit_thermal_models(collect(models), observations; kwargs...)
+    return models
 end
 
 # Bond albedo below 1 bounds the diameter search for the built-in models.

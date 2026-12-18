@@ -70,6 +70,7 @@ end
                       diameter_points=161, eta_points=81, H_points=11,
                       logprior_diameter=D -> 0.0, logprior_eta=η -> 0.0,
                       unit=:Jy, D0=1330, kwargs...)
+    thermal_posterior(models::AbstractVector, observations; kwargs...)
 
 Compute a joint posterior over diameter in km, beaming parameter η and visual
 absolute magnitude H. Diameter and floating η have uniform priors in linear
@@ -93,13 +94,27 @@ the probability in the outer 5% of grid cells at either search bound.
 `effective_points` reports the inverse sum of squared marginal masses for
 each varying search dimension. A value near one signals an unresolved peak.
 Check stability by refining the grid and, where appropriate, widening the bounds.
+
+Pass a vector with one model per observation when the models differ between
+observations, as for [`fit_thermal`](@ref). All models share the diameter and η.
 """
-function thermal_posterior(model::AbstractThermalModel, observations;
-                           H, diameter_bounds, H_sigma=0, eta_bounds=nothing,
-                           probability=0.6827, upper_limits=:censored,
-                           diameter_points::Integer=161, eta_points::Integer=81,
-                           H_points::Integer=11, logprior_diameter=D -> 0.0,
-                           logprior_eta=η -> 0.0, unit=:Jy, D0=1330, kwargs...)
+function thermal_posterior(model::AbstractThermalModel, observations; kwargs...)
+    observations = collect(observations)
+    return thermal_posterior_models(fill(model, length(observations)), observations; kwargs...)
+end
+
+function thermal_posterior(models::AbstractVector{<:AbstractThermalModel}, observations; kwargs...)
+    observations = collect(observations)
+    check_models(models, observations)
+    return thermal_posterior_models(collect(models), observations; kwargs...)
+end
+
+function thermal_posterior_models(models, observations;
+                                  H, diameter_bounds, H_sigma=0, eta_bounds=nothing,
+                                  probability=0.6827, upper_limits=:censored,
+                                  diameter_points::Integer=161, eta_points::Integer=81,
+                                  H_points::Integer=11, logprior_diameter=D -> 0.0,
+                                  logprior_eta=η -> 0.0, unit=:Jy, D0=1330, kwargs...)
     upper_limits in (:censored, :ignore, :zero) ||
         throw(ArgumentError("upper_limits must be :censored, :ignore or :zero"))
     isfinite(H) || throw(DomainError(H, "H must be finite"))
@@ -107,14 +122,18 @@ function thermal_posterior(model::AbstractThermalModel, observations;
         throw(DomainError(H_sigma, "H_sigma must be finite and nonnegative"))
     0 < probability < 1 || throw(DomainError(probability, "probability must be in (0, 1)"))
     positive(D0, "diameter scale")
-    obs = [point::FluxObservation for point in observations if upper_limits !== :ignore || !point.upper_limit]
+    keep = [upper_limits !== :ignore || !point.upper_limit for point in observations]
+    obs = [point::FluxObservation for (point, k) in zip(observations, keep) if k]
+    models = models[keep]
     isempty(obs) && throw(ArgumentError("at least one usable flux observation is required"))
 
     diameter_grid = midpoint_grid(diameter_bounds, diameter_points, "diameter")
     H_grid, H_weights = magnitude_grid(H, H_sigma, H_points)
-    fixed_eta = applicable(beaming_parameter, model) ? beaming_parameter(model) : nothing
+    reference = first(models)
+    fixed_eta = applicable(beaming_parameter, reference) ? beaming_parameter(reference) : nothing
     eta_grid = isnothing(eta_bounds) ? [fixed_eta] : midpoint_grid(eta_bounds, eta_points, "eta")
-    models = isnothing(eta_bounds) ? [model] : [with_beaming(model, η) for η in eta_grid]
+    model_sets = isnothing(eta_bounds) ? [models] : [[with_beaming(m, η) for m in models] for η in eta_grid]
+    bond_bounded = all(bounded_by_bond_albedo, models)
     dprior = [checked_logprior(logprior_diameter, D, "diameter") for D in diameter_grid]
     eprior = isnothing(eta_bounds) ? [0.0] : [checked_logprior(logprior_eta, η, "eta") for η in eta_grid]
     albedo_grid = [diam2p(D, magnitude, D0) for D in diameter_grid, magnitude in H_grid]
@@ -124,11 +143,10 @@ function thermal_posterior(model::AbstractThermalModel, observations;
         D, pv = diameter_grid[i], albedo_grid[i, k]
         prior = dprior[i] + log(H_weights[k])
         prior == -Inf && continue
-        model isa Union{SphericalThermalModel,EllipsoidNEATM} && model_bond_albedo(pv, kwargs) >= 1 && continue
-        for j in eachindex(models)
+        bond_bounded && model_bond_albedo(pv, kwargs) >= 1 && continue
+        for j in eachindex(model_sets)
             eprior[j] == -Inf && continue
-            candidate = models[j]
-            likelihood = sum(obs) do point
+            likelihood = sum(zip(model_sets[j], obs)) do (candidate, point)
                 prediction = flux(candidate, point.λ, D, pv, point.geometry; unit, kwargs...)
                 isfinite(prediction) || throw(DomainError(prediction, "model must predict finite flux"))
                 photometry_loglikelihood(point, prediction, upper_limits)

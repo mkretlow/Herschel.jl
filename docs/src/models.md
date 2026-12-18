@@ -94,8 +94,7 @@ fit = fit_thermal(repeat(models; inner=2), obs; H, unit=:mJy,
 (fit.diameter, fit.eta)
 ```
 
-`thermal_posterior` still takes a single model, that is one orientation for
-all observations.
+`thermal_posterior` takes a vector of models in the same way.
 
 ## Fit diameter and geometric albedo
 

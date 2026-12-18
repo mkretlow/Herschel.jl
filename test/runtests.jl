@@ -85,6 +85,11 @@ Herschel.surface_temperature(::IsothermalDayside, T₀, μ) = T₀
     repeated = fit_thermal(fill(model, length(obs)), obs; H, unit=:mJy, diameter_bounds=(1, 1200),
                            phase_integral=brucker_phase_integral)
     @test repeated.diameter == fixed.diameter && repeated.chi2 == fixed.chi2 && repeated.model == fill(model, 3)
+    one = thermal_posterior(model, obs; H, unit=:mJy, diameter_bounds=(400, 520), diameter_points=31,
+                            phase_integral=brucker_phase_integral)
+    many = thermal_posterior(fill(model, length(obs)), obs; H, unit=:mJy, diameter_bounds=(400, 520),
+                             diameter_points=31, phase_integral=brucker_phase_integral)
+    @test many.weights == one.weights
     @test fit_limited(:zero).diameter < fit_limited(:hinge).diameter < D
 end
 
@@ -352,6 +357,12 @@ end
     # A single orientation for all epochs cannot reproduce the light curve.
     single = fit_thermal(first(start), obs; H, unit=:mJy, diameter_bounds=(50, 900), eta_bounds=(0.5, 2.5))
     @test single.chi2 > 1e3 * max(multi.chi2, 1e-6)
+    # The posterior takes the same per-observation models.
+    post = thermal_posterior(per_obs, obs; H, unit=:mJy, diameter_bounds=(250, 350), eta_bounds=(0.9, 1.4),
+                             diameter_points=101, eta_points=51)
+    @test post.summary.diameter.lower < D < post.summary.diameter.upper
+    @test post.summary.eta.lower < η < post.summary.eta.upper
+    @test_throws DimensionMismatch thermal_posterior(per_obs[1:2], obs; H, unit=:mJy, diameter_bounds=(250, 350))
     # Dropped upper limits keep the models aligned with their observations.
     with_limit = [obs[1:3]; FluxObservation(70, geometries[2], 1.0, 0.5; upper_limit=true); obs[4:end]]
     limit_models = [per_obs[1:3]; EllipsoidNEATM((1, 1, 1), (0, 0), (0, 0); η); per_obs[4:end]]
