@@ -49,11 +49,17 @@ end
 """
     fit_thermal(model, observations; H, diameter_bounds, eta_bounds=nothing,
                 upper_limits=:ignore, unit=:Jy, D0=1330, kwargs...)
+    fit_thermal(models::AbstractVector, observations; kwargs...)
 
 Fit diameter in km by weighted least squares, with geometric albedo derived from
 the fixed visual absolute magnitude `H`. Supply `eta_bounds=(lo, hi)` to also fit
 η. Bounds must be positive and cover the expected solution. Return the fitted
 model, diameter, albedo, η (when defined), χ², degrees of freedom, and boundary flags.
+
+Pass a vector with one model per observation when the models differ between
+observations, for example an [`EllipsoidNEATM`](@ref) with the body-frame Sun and
+observer directions of each epoch. All models share the diameter and, when it is
+fitted, η; `model` in the result is then the vector of fitted models.
 
 Upper limits can be ignored (`:ignore`), enter as zero ± σ (`:zero`), or contribute
 a one-sided quadratic penalty above the limit (`:hinge`). Supply at least one
@@ -61,18 +67,41 @@ positive detection and two distinct detected wavelengths for a floating-η fit.
 Additional keywords are forwarded to [`flux`](@ref). Uncertainties on observations
 are fit weights. Use [`thermal_posterior`](@ref) for credible intervals and uncertainty on `H`.
 """
-function fit_thermal(model::AbstractThermalModel, observations;
-                     H, diameter_bounds, eta_bounds=nothing, upper_limits=:ignore,
-                     unit=:Jy, D0=1330, kwargs...)
+function fit_thermal(model::AbstractThermalModel, observations; kwargs...)
+    observations = collect(observations)
+    result = fit_thermal_models(fill(model, length(observations)), observations; kwargs...)
+    return merge(result, (; model=first(result.model)))
+end
+
+function fit_thermal(models::AbstractVector{<:AbstractThermalModel}, observations; kwargs...)
+    observations = collect(observations)
+    length(models) == length(observations) ||
+        throw(DimensionMismatch("$(length(models)) models for $(length(observations)) observations"))
+    if any(m -> applicable(beaming_parameter, m), models)
+        all(m -> applicable(beaming_parameter, m), models) &&
+            allequal(beaming_parameter.(models)) ||
+            throw(ArgumentError("all models must share one beaming parameter"))
+    end
+    return fit_thermal_models(collect(models), observations; kwargs...)
+end
+
+# Bond albedo below 1 bounds the diameter search for the built-in models.
+bounded_by_bond_albedo(model) = model isa Union{SphericalThermalModel,EllipsoidNEATM}
+
+function fit_thermal_models(models, observations;
+                            H, diameter_bounds, eta_bounds=nothing, upper_limits=:ignore,
+                            unit=:Jy, D0=1330, kwargs...)
     upper_limits in (:ignore, :hinge, :zero) ||
         throw(ArgumentError("upper_limits must be :ignore, :hinge or :zero"))
     isfinite(H) || throw(DomainError(H, "H must be finite"))
     positive(D0, "diameter scale")
-    obs = FluxObservation[point for point in observations if upper_limits !== :ignore || !point.upper_limit]
+    keep = [upper_limits !== :ignore || !point.upper_limit for point in observations]
+    obs = FluxObservation[point for (point, k) in zip(observations, keep) if k]
+    models = models[keep]
     any(point -> !point.upper_limit && point.value > 0, obs) ||
         throw(ArgumentError("at least one positive flux detection is required"))
     log_dlo, log_dhi = log.(fit_bounds(diameter_bounds, "diameter"))
-    if model isa Union{SphericalThermalModel,EllipsoidNEATM}
+    if all(bounded_by_bond_albedo, models)
         # Search only the part of the interval with physical Bond albedo. The built-in
         # and documented custom phase laws assume Bond albedo increases with pV.
         bond(logD) = model_bond_albedo(diam2p(exp(logD), H, D0), kwargs)
@@ -91,30 +120,31 @@ function fit_thermal(model::AbstractThermalModel, observations;
         end
     end
 
-    function objective(candidate, logD)
+    function objective(candidates, logD)
         D = exp(logD)
         pv = diam2p(D, H, D0)
-        return sum(obs) do point
+        return sum(zip(candidates, obs)) do (candidate, point)
             prediction = flux(candidate, point.λ, D, pv, point.geometry; unit, kwargs...)
             thermal_residual(point, prediction, upper_limits)^2
         end
     end
-    profile(candidate) = bounded_minimum(logD -> objective(candidate, logD), log_dlo, log_dhi)
+    profile(candidates) = bounded_minimum(logD -> objective(candidates, logD), log_dlo, log_dhi)
 
-    fitted = model
+    fitted = models
     eta_at_bound = false
     if eta_bounds !== nothing
         length(unique(point.λ for point in obs if !point.upper_limit)) >= 2 ||
             throw(ArgumentError("fitting η requires detections at two or more distinct wavelengths"))
         elo, ehi = fit_bounds(eta_bounds, "eta")
-        η, _ = bounded_minimum(x -> last(profile(with_beaming(model, x))), elo, ehi)
-        fitted = with_beaming(model, η)
+        η, _ = bounded_minimum(x -> last(profile([with_beaming(m, x) for m in models])), elo, ehi)
+        fitted = [with_beaming(m, η) for m in models]
         eta_at_bound = η == elo || η == ehi
     end
     logD, chi2 = profile(fitted)
     D = exp(logD)
+    first_model = first(fitted)
     return (; model=fitted, diameter=D, albedo=diam2p(D, H, D0),
-            eta=applicable(beaming_parameter, fitted) ? beaming_parameter(fitted) : nothing,
+            eta=applicable(beaming_parameter, first_model) ? beaming_parameter(first_model) : nothing,
             chi2, dof=length(obs) - (eta_bounds === nothing ? 1 : 2),
             diameter_at_bound=logD == log_dlo || logD == log_dhi, eta_at_bound)
 end

@@ -78,9 +78,24 @@ round.(fluxes; digits=2)
 
 For equal axes the model reproduces `NEATM` for any orientation. The
 [Brown (1985) example](generated/brown_ellipsoids.md) compares it with the
-published flux ratios and thermal light curves of ellipsoids. A fit with
-`fit_thermal` or `thermal_posterior` uses one orientation for all
-observations.
+published flux ratios and thermal light curves of ellipsoids.
+
+When the orientation changes between observations, pass `fit_thermal` one
+model per observation. The models share the diameter and η:
+
+```@example ellipsoid
+models = [EllipsoidNEATM((2, 1.3, 1), (lon + 1, 0), (lon, 0); η=1.0) for lon in (0, 45, 90)]
+geometries = [Geometry(38.5, 38.0, phase_angle(m)) for m in models]
+D, H = 400.0, 5.5
+obs = [FluxObservation(λ, g, flux(m, λ, D, diam2p(D, H), g; unit=:mJy), 0.2)
+       for (m, g) in zip(models, geometries) for λ in (70, 100)]
+fit = fit_thermal(repeat(models; inner=2), obs; H, unit=:mJy,
+                  diameter_bounds=(100, 1000), eta_bounds=(0.5, 2.5))
+(fit.diameter, fit.eta)
+```
+
+`thermal_posterior` still takes a single model, that is one orientation for
+all observations.
 
 ## Fit diameter and geometric albedo
 

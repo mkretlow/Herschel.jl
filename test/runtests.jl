@@ -82,6 +82,9 @@ Herschel.surface_temperature(::IsothermalDayside, T₀, μ) = T₀
                                       diameter_bounds=(100, 1200), upper_limits=limit,
                                       phase_integral=brucker_phase_integral)
     @test fit_limited(:ignore).diameter ≈ D rtol=2e-7
+    repeated = fit_thermal(fill(model, length(obs)), obs; H, unit=:mJy, diameter_bounds=(1, 1200),
+                           phase_integral=brucker_phase_integral)
+    @test repeated.diameter == fixed.diameter && repeated.chi2 == fixed.chi2 && repeated.model == fill(model, 3)
     @test fit_limited(:zero).diameter < fit_limited(:hinge).diameter < D
 end
 
@@ -327,6 +330,35 @@ end
     data7 = [number(r[8]) for r in fig7]
     scale = sum(model7 .* data7) / sum(abs2, model7)
     @test length(fig7) == 182 && maximum(abs, data7 .- scale .* model7) < 1
+
+    # One model per observation: three epochs with different rotational phases.
+    D, H, η = 300.0, 6.0, 1.15
+    pv = diam2p(D, H)
+    epochs = [((20.0, 10.0), (21.5, 10.0)), ((110.0, 10.0), (111.5, 10.0)), ((65.0, 10.0), (66.5, 10.0))]
+    models = [EllipsoidNEATM((2, 1.2, 1), sun, observer; η) for (sun, observer) in epochs]
+    geometries = [Geometry(20, 19.5, phase_angle(m)) for m in models]
+    obs, per_obs = FluxObservation[], EllipsoidNEATM[]
+    for (m, g) in zip(models, geometries), λ in (24, 70, 160)
+        push!(obs, FluxObservation(λ, g, flux(m, λ, D, pv, g; unit=:mJy), 0.05))
+        push!(per_obs, m)
+    end
+    start = [with_beaming(m, 1.6) for m in per_obs]
+    multi = fit_thermal(start, obs; H, unit=:mJy, diameter_bounds=(50, 900), eta_bounds=(0.5, 2.5))
+    @test multi.diameter ≈ D rtol=1e-6
+    @test multi.eta ≈ η rtol=1e-6
+    @test multi.model isa Vector && length(multi.model) == length(obs)
+    @test multi.model[4].sun == per_obs[4].sun
+    @test beaming_parameter(multi.model[4]) ≈ η rtol=1e-6
+    # A single orientation for all epochs cannot reproduce the light curve.
+    single = fit_thermal(first(start), obs; H, unit=:mJy, diameter_bounds=(50, 900), eta_bounds=(0.5, 2.5))
+    @test single.chi2 > 1e3 * max(multi.chi2, 1e-6)
+    # Dropped upper limits keep the models aligned with their observations.
+    with_limit = [obs[1:3]; FluxObservation(70, geometries[2], 1.0, 0.5; upper_limit=true); obs[4:end]]
+    limit_models = [per_obs[1:3]; EllipsoidNEATM((1, 1, 1), (0, 0), (0, 0); η); per_obs[4:end]]
+    @test fit_thermal(limit_models, with_limit; H, unit=:mJy, diameter_bounds=(50, 900)).diameter ≈ D rtol=1e-6
+    @test_throws DimensionMismatch fit_thermal(per_obs[1:2], obs; H, unit=:mJy, diameter_bounds=(50, 900))
+    @test_throws ArgumentError fit_thermal([per_obs[1:end-1]; with_beaming(per_obs[end], 2.0)], obs;
+                                           H, unit=:mJy, diameter_bounds=(50, 900))
 
     # Recover diameter and η from noiseless fluxes.
     model = EllipsoidNEATM((1.6, 1.2, 1), (40, 15), (52, 12); η=1.1)
